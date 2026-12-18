@@ -621,6 +621,10 @@
           <h3 class="font-serif text-2xl sm:text-3xl font-extrabold text-white">Agenda & Catálogo • Jotzan Ortega</h3>
         </div>
         <div class="flex flex-wrap items-center gap-2.5">
+          <button onclick="syncFromGoogleSheets(true)" class="px-4 py-2.5 rounded-full bg-elevated hover:bg-zinc-700 border border-gold/40 text-gold-light text-xs font-bold flex items-center gap-1.5 transition">
+            <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+            <span>Actualizar</span>
+          </button>
           <button onclick="exportarHojaCalculoCSV()" class="px-4 py-2.5 rounded-full gold-gradient hover:brightness-110 text-void text-xs font-extrabold flex items-center gap-1.5 shadow-lg transition">
             <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
             <span>Registro de citas</span>
@@ -723,7 +727,7 @@
     // 1. CONFIGURACIÓN Y DATOS DE BARBERÍA STUDIO 06
     // =========================================================
     const BARBER_PASSWORD = "Ortega701";
-    const DEFAULT_GOOGLE_SHEETS_URL = "https://script.google.com/macros/s/AKfycbwDouTnSPkHyC8tcR3IFhNqw7emmvtgPiO--DuMVIrT4d-9u8zqQ0858Z59SO6th0FTEw/exec";
+    const DEFAULT_GOOGLE_SHEETS_URL = "https://script.google.com/macros/s/AKfycbykGqn8kbXMhM_FuOJ-HMVUNgSUtoX0GRHCODXEcwAq4YE-uIlUgUVK7tDsnTxWH27Dmg/exec";
     const STORAGE_CATALOG_KEY = "STUDIO06_CATALOGO_GLOBAL_V2";
 
     const SERVICIOS_BASE = [
@@ -826,7 +830,7 @@
       {
         id: "minoxidil-chupon",
         nombre: "Minoxidil Serum (Chupón)",
-        precio: 350,
+        precio: 250,
         tag: "5% + Biotina • 60 ml",
         desc: "Suero capilar con 5% Minoxidil y Biotina para reactivar folículos y estimular el crecimiento.",
         img: "minoxidil chupon.jpeg"
@@ -961,6 +965,46 @@
       return `${y}-${m}-${d}`;
     }
 
+    function normalizarFechaISO(valor, diaTextoFallback = '') {
+      const raw = String(valor || '').trim();
+      // Formato YYYY-MM-DD (o inicio de ISO string YYYY-MM-DDTHH:mm:ss...)
+      const matchISO = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      if (matchISO) {
+        const y = matchISO[1];
+        const m = String(matchISO[2]).padStart(2, '0');
+        const d = String(matchISO[3]).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+      // Formato DD/MM/YYYY o DD-MM-YYYY
+      const matchDMY = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+      if (matchDMY) {
+        const d = String(matchDMY[1]).padStart(2, '0');
+        const m = String(matchDMY[2]).padStart(2, '0');
+        const y = matchDMY[3];
+        return `${y}-${m}-${d}`;
+      }
+      // Intentar parsear fecha válida de JS (ej. cadenas de Google Sheets)
+      if (raw) {
+        const parsed = new Date(raw);
+        if (!isNaN(parsed.getTime())) {
+          return getLocalISODate(parsed);
+        }
+      }
+      // Respaldo con diaTexto (ej. "Viernes 18 Dic 2026")
+      const txt = String(diaTextoFallback || '').trim();
+      const matchTxt = txt.match(/(\d{1,2})\s+([A-Za-zÁÉÍÓÚáéíóú]{3,})\s+(\d{4})/);
+      if (matchTxt) {
+        const d = String(matchTxt[1]).padStart(2, '0');
+        const mesAbrev = matchTxt[2].slice(0, 3).toLowerCase();
+        const y = matchTxt[3];
+        const idxMes = nombresMesesCorto.findIndex(mm => mm.toLowerCase() === mesAbrev);
+        if (idxMes !== -1) {
+          return `${y}-${String(idxMes + 1).padStart(2, '0')}-${d}`;
+        }
+      }
+      return '';
+    }
+
     function parseISODateLocal(isoStr) {
       const [y, m, d] = String(isoStr).split('-').map(Number);
       return new Date(y, (m || 1) - 1, d || 1);
@@ -1040,7 +1084,7 @@
       for (const cita of lista) {
         if (!cita) continue;
         const idStr = String(cita.id || '').trim();
-        const iso = String(cita.fechaISO || cita.diaId || '').slice(0, 10);
+        const iso = normalizarFechaISO(cita.fechaISO || cita.diaId, cita.diaTexto);
         const horaNorm = String(cita.hora || '').trim().toUpperCase();
         const clienteNorm = String(cita.cliente || '').trim().toLowerCase();
         const claveTurno = `${iso}|${horaNorm}|${clienteNorm}`;
@@ -1051,10 +1095,13 @@
         if (idStr) vistasPorId.add(idStr);
         if (iso && horaNorm) vistasPorTurno.add(claveTurno);
 
+        const diaObj = iso ? construirInfoDia(iso) : null;
+
         limpias.push({
           ...cita,
           fechaISO: iso,
-          diaId: iso
+          diaId: iso,
+          diaTexto: diaObj ? diaObj.etiquetaLarga : (cita.diaTexto || iso)
         });
       }
       return limpias;
@@ -1164,16 +1211,17 @@
 
         if (Array.isArray(rows)) {
           const mapeadas = rows.map(r => {
-            const iso = String(r.fechaISO || '').slice(0, 10);
+            const iso = normalizarFechaISO(r.fechaISO || r.diaId || r.fecha || '', r.diaTexto || '');
+            const diaInfo = iso ? construirInfoDia(iso) : null;
             return {
               id: r.id || `${iso}-${r.hora}-${r.cliente}`,
               fechaISO: iso,
               diaId: iso,
-              diaTexto: r.diaTexto,
-              hora: r.hora,
-              cliente: r.cliente,
-              telefono: r.telefono,
-              servicio: r.servicio,
+              diaTexto: diaInfo ? diaInfo.etiquetaLarga : (r.diaTexto || iso),
+              hora: String(r.hora || '').trim(),
+              cliente: String(r.cliente || '').trim(),
+              telefono: String(r.telefono || '').trim(),
+              servicio: String(r.servicio || '').trim(),
               barbero: r.barbero || "Jotzan Ortega",
               estado: r.estado || "Confirmada"
             };
@@ -1738,7 +1786,7 @@
 
       const horarioTexto = diaObj.dayOfWeek === 0 ? "10:00 AM – 2:00 PM" : "9:00 AM – 7:00 PM";
       const horasOcupadas = citasAgendadas
-        .filter(c => c.diaId === diaSeleccionado)
+        .filter(c => normalizarFechaISO(c.fechaISO || c.diaId, c.diaTexto) === diaSeleccionado)
         .map(c => c.hora);
 
       const listaHoras = diaObj.horarios;
@@ -2135,6 +2183,7 @@
       listaFechas.forEach(iso => {
         const d = construirInfoDia(iso);
         const cerrado = esDiaCerrado(iso);
+        const countDia = citasLimpias.filter(c => c.diaId === iso).length;
         const btn = document.createElement('button');
         btn.className = `filter-pill px-3.5 py-1.5 rounded-full text-xs font-bold shrink-0 ${
           filtroBarberoActual === iso
@@ -2143,7 +2192,7 @@
               ? 'bg-zinc-900 text-zinc-500 border border-white/5'
               : 'bg-obsidian text-zinc-400 border border-white/10'
         }`;
-        btn.innerHTML = `${d.etiquetaCorta} ${d.fechaCorta} ${cerrado ? '<span class="opacity-75">(Cerrado)</span>' : ''}`;
+        btn.innerHTML = `${d.etiquetaCorta} ${d.fechaCorta}${countDia > 0 ? ` (${countDia})` : ''} ${cerrado ? '<span class="opacity-75">(Cerrado)</span>' : ''}`;
         btn.onclick = () => filtrarAgenda(iso);
         cont.appendChild(btn);
       });
@@ -2168,8 +2217,15 @@
       cardsContainer.innerHTML = '';
 
       const filtradas = filtroBarberoActual === 'TODOS'
-        ? citasAgendadas
+        ? [...citasAgendadas]
         : citasAgendadas.filter(c => c.diaId === filtroBarberoActual);
+
+      // Ordenar cronológicamente por fecha y luego por hora
+      filtradas.sort((a, b) => {
+        const cmpFecha = String(a.fechaISO || '').localeCompare(String(b.fechaISO || ''));
+        if (cmpFecha !== 0) return cmpFecha;
+        return parseHora24(a.hora) - parseHora24(b.hora);
+      });
 
       if (filtradas.length === 0) {
         tbody.innerHTML = `<tr><td colspan="6" class="text-center text-zinc-500 py-10">No hay citas registradas para esta fecha.</td></tr>`;
@@ -2279,7 +2335,7 @@
       }
 
       const yaExiste = citasAgendadas.some(
-        c => c.diaId === diaSeleccionado && c.hora === horaSeleccionada
+        c => normalizarFechaISO(c.fechaISO || c.diaId, c.diaTexto) === diaSeleccionado && c.hora === horaSeleccionada
       );
       if (yaExiste) {
         horaSeleccionada = null;
@@ -2326,6 +2382,7 @@
         renderServiciosYProductos();
         renderResumenAcumulado();
         renderHoras();
+        renderFiltrosBarbero();
         actualizarAgendaBarberos();
         showToast(`¡Cita confirmada con Jotzan para ${diaObj.etiquetaLarga}!`);
       } finally {
